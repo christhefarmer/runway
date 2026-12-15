@@ -758,7 +758,7 @@ input[type=file] { display: none; }
   footer { margin-left: -12px; margin-right: -12px; padding-left: 12px; padding-right: 12px; }
 }
 
-/* The Menu → Print notice. A native <dialog>, so Escape and the OK button
+/* The Menu → Print notice, and the update notice. A native <dialog>, so Escape and the OK button
    close it with no script, and showModal() keeps focus inside it. Not
    `.notice`: that class is the advice/privacy banners above, and sharing it
    pinned this dialog to the corner and indented its text. margin: auto is
@@ -773,6 +773,7 @@ dialog.print-notice {
 dialog.print-notice::backdrop { background: rgba(0, 0, 0, .35); }
 dialog.print-notice h2 { margin: 0 0 8px; font-size: 16px; }
 dialog.print-notice p { margin: 0 0 16px; color: var(--ink-2); line-height: 1.45; }
+dialog.print-notice ul { margin: 0 0 12px; padding-left: 18px; color: var(--ink-2); line-height: 1.6; }
 dialog.print-notice form { display: flex; justify-content: flex-end; margin: 0; }
 dialog.print-notice button {
   font: inherit; padding: 7px 18px; border: 0; border-radius: 6px;
@@ -1071,6 +1072,14 @@ tbody tr.milestone.short td:first-child { box-shadow: inset 3px 0 0 var(--bad); 
   <form method="dialog"><button type="submit" id="crPrintNoticeOk" autofocus>OK</button></form>
 </dialog>
 
+<!-- Shown once per browser after the published figures change; the body is
+     written from those figures by updateNoticeHtml() in src/js/80-wire.js. -->
+<dialog id="crUpdateNotice" class="print-notice" aria-labelledby="crUpdateNoticeTitle">
+  <h2 id="crUpdateNoticeTitle">Updated with the latest Canadian rates</h2>
+  <div id="crUpdateNoticeBody"></div>
+  <form method="dialog"><button type="submit" autofocus>OK</button></form>
+</dialog>
+
 <script>
 "use strict";
 
@@ -1228,11 +1237,14 @@ const RRIF_MIN_FACTORS = {
    because 20-sections.js and 30-form.js read it at definition time. */
 /* GENERATED from src/data/econ.py — refresh with tools/refresh-rates.py.
    CPI reference: Statistics Canada 12-month all-items CPI change, via the
-   Bank of Canada Valet API. Fetched by a maintainer running
+   Bank of Canada Valet API. Policy interest rate: Bank of Canada target for
+   the overnight rate (V39079), same API. Fetched by a maintainer running
    tools/refresh-rates.py and baked in at build time - the page never
    fetches. The as-of month is printed wherever the figure is shown. */
-const CPI_AS_OF = "2026-10";
-const CPI_12MONTH_PCT = 3.1;
+const CPI_AS_OF = "2026-11";
+const CPI_12MONTH_PCT = 2.4;
+const POLICY_RATE_PCT = 2.75;
+const POLICY_RATE_SINCE = "2026-12-10";
 
 function bracketTax(income, brackets) {
   let tax = 0;
@@ -1471,6 +1483,11 @@ function monthLong(yyyyMm) {
   const [year, month] = yyyyMm.split("-").map(Number);
   return new Date(year, month - 1, 1)
     .toLocaleString("en-US", { month: "long", year: "numeric" });
+}
+// A yyyy-mm-dd date as "December 10, 2026", built from parts for the same reason.
+function dayLong(iso) {
+  const [month, year] = monthLong(iso.slice(0, 7)).split(" ");
+  return `${month} ${Number(iso.slice(8))}, ${year}`;
 }
 function ratesAsOfLong() {
   return monthLong(RATES_AS_OF);
@@ -2830,6 +2847,7 @@ function renderForm() {
     if (section.title === "Spending") {
       html += `<div class="field span2"><span class="hint" id="spendGrowthReadout">Effective real spend growth: —</span></div>`;
     }
+    if (section.title === "Account balances") html += policyRateHtml();
     if (section.title === "Returns & fees") {
       html += cpiReferenceHtml();
       html += `<div class="field span2"><span class="hint" id="spendGrowthMirror">Effective real spend growth: —</span></div>`;
@@ -2871,6 +2889,15 @@ function cpiReferenceHtml() {
     + `<span class="hint">Last published 12-month CPI change: <b>${fig}%</b> (as of ${monthLong(CPI_AS_OF)} — Statistics Canada, via the Bank of Canada).`
     + (stale ? " <b>That figure is well out of date.</b>" : "")
     + `</span><button type="button" id="cpiUseBtn">Use ${fig}%</button></div></div>`;
+}
+
+// Beside the GIC rate, as context. No apply button: the policy rate is what
+// the Bank of Canada sets, not what a GIC or a savings account pays. Worded as
+// "last published" and "took effect" so it stays true in an old copy.
+function policyRateHtml() {
+  return `<div class="field span2"><span class="hint" id="policyRateRef">Last published Bank of Canada policy rate: `
+    + `<b>${POLICY_RATE_PCT.toFixed(2)}%</b> (took effect ${dayLong(POLICY_RATE_SINCE)}). `
+    + `GIC and savings rates tend to follow it, but use the rate your bank quotes you.</span></div>`;
 }
 
 // One computation, two readouts: the original in Spending and a mirror in
@@ -7755,6 +7782,44 @@ function applyCpiToForm() {
   }
 }
 
+/* ---------- the update notice ----------
+   A dialog saying the published figures moved, once per browser per update.
+   The key is built from the figures themselves, so a data refresh re-opens it
+   and nobody has to remember a version number. It names only what is baked into
+   this file, and touches no field: a reader's own Inflation stays what they
+   typed until they press the button beside it.
+
+   The seen mark is written BEFORE the dialog opens. With storage blocked the
+   write throws and the notice is skipped, because one that could not be
+   remembered would return on every visit. */
+const UPDATE_SEEN_KEY = "runwayUpdateSeen";
+
+function updateNoticeKey() {
+  return [CPI_AS_OF, CPI_12MONTH_PCT, POLICY_RATE_SINCE, POLICY_RATE_PCT, GIS_AS_OF, RATES_AS_OF].join("|");
+}
+
+function updateNoticeHtml() {
+  const cpi = CPI_12MONTH_PCT.toFixed(1);
+  return `<ul>
+    <li><b>Bank of Canada policy rate:</b> ${POLICY_RATE_PCT.toFixed(2)}%, took effect ${dayLong(POLICY_RATE_SINCE)}</li>
+    <li><b>Inflation (12-month CPI):</b> ${cpi}% for ${monthLong(CPI_AS_OF)}</li>
+    <li><b>OAS and GIS amounts:</b> quarter starting ${monthLong(GIS_AS_OF)}</li>
+    <li><b>Tax brackets:</b> checked ${ratesAsOfLong()}</li>
+  </ul>
+  <p>The numbers you entered have not changed. To use the latest inflation figure, open Returns &amp; fees and press <b>Use ${cpi}%</b>.</p>`;
+}
+
+function showUpdateNotice() {
+  const dialog = document.getElementById("crUpdateNotice");
+  if (typeof dialog.showModal !== "function") return;
+  try {
+    if (localStorage.getItem(UPDATE_SEEN_KEY) === updateNoticeKey()) return;
+    localStorage.setItem(UPDATE_SEEN_KEY, updateNoticeKey());
+  } catch (e) { return; }
+  document.getElementById("crUpdateNoticeBody").innerHTML = updateNoticeHtml();
+  dialog.showModal();
+}
+
 function init() {
   document.getElementById("howtoPanel").innerHTML = HOWTO_PANEL_HTML;
   renderForm();
@@ -7861,6 +7926,8 @@ function init() {
   // exactly what it was.
   crCloudHandleRedirect();
   crWireCloud();
+
+  showUpdateNotice();
 }
 
 init();
